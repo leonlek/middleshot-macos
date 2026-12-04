@@ -25,6 +25,10 @@ final class GestureDetector {
     private let mouseDoubleTap: StaticTapRecognizer
     // Magic Mouse 4 fingers: tap → paste, at once — nothing else uses 4 fingers.
     private let mousePasteTap: StaticTapRecognizer
+    // Magic Mouse 4 fingers held → clipboard history picker; lifting picks.
+    private let mouseHold = FingerHoldRecognizer(fingerCount: GestureDetector.mousePasteFingerCount)
+    var onHoldBegan: () -> Void = {}
+    var onHoldEnded: () -> Void = {}
     // Magic Mouse 1 finger: tap → click (left half) / right click (right half).
     private let mouseClickTap = OneFingerTapRecognizer()
 
@@ -80,6 +84,7 @@ final class GestureDetector {
         mouseDoubleTap.cancel()
         mousePasteTap.cancel()
         mouseClickTap.cancel()
+        mouseHold.cancel()
     }
 
     /// A real button press (not one we posted): the finger on the surface is
@@ -99,6 +104,11 @@ final class GestureDetector {
         case .magicMouse:
             mouseDoubleTap.ingest(frame: frame)
             mousePasteTap.ingest(frame: frame)
+            if Settings.clipboardHistory || mouseHold.isHolding {
+                mouseHold.onBegan = onHoldBegan
+                mouseHold.onEnded = onHoldEnded
+                mouseHold.ingest(frame: frame)
+            }
             // A drag in progress always gets its release, even if tap to
             // click was just switched off.
             if Settings.mouseTapToClick || mouseClickTap.isDragging {
@@ -266,6 +276,68 @@ private final class StaticTapRecognizer {
 
     private func drifted(from current: CGPoint) -> Bool {
         hypot(current.x - anchor.x, current.y - anchor.y) > GestureDetector.driftThreshold
+    }
+}
+
+/// N fingers resting still for `holdTime` → `onBegan`; every finger lifting
+/// afterwards → `onEnded`. `holdTime` is above `GestureDetector.maxTapDuration`,
+/// so the same fingers never also count as a tap (the paste).
+///
+/// Drives entirely on main; not thread-safe.
+final class FingerHoldRecognizer {
+    static let holdTime: TimeInterval = 0.6
+
+    let fingerCount: Int
+    var onBegan: () -> Void = {}
+    var onEnded: () -> Void = {}
+    private(set) var isHolding = false
+    private var start: TimeInterval?
+    private var anchor: CGPoint = .zero
+
+    init(fingerCount: Int) {
+        self.fingerCount = fingerCount
+    }
+
+    func ingest(frame: MagicMouseListener.Frame) {
+        let count = frame.fingerCount
+        if isHolding {
+            // Moving the mouse body to choose leaves the fingers where they
+            // are; only lifting all of them ends the hold.
+            if count == 0 {
+                isHolding = false
+                start = nil
+                os_log("[hold] released", log: log, type: .info)
+                onEnded()
+            }
+            return
+        }
+        guard count == fingerCount else {
+            start = nil
+            return
+        }
+        guard let begun = start else {
+            start = frame.timestamp
+            anchor = frame.centroid
+            return
+        }
+        if hypot(frame.centroid.x - anchor.x, frame.centroid.y - anchor.y) > GestureDetector.driftThreshold {
+            start = nil
+            return
+        }
+        if frame.timestamp - begun >= Self.holdTime {
+            isHolding = true
+            os_log("[hold] %d fingers held → clipboard history", log: log, type: .info, fingerCount)
+            onBegan()
+        }
+    }
+
+    /// A physical click: the fingers are pressing, not resting.
+    func cancel() {
+        start = nil
+        if isHolding {
+            isHolding = false
+            onEnded()
+        }
     }
 }
 

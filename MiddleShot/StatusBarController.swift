@@ -20,6 +20,17 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
     private let copyPasteHUDItem = NSMenuItem(title: "Show “Copied” / “Pasted”",
                                               action: #selector(toggleCopyPasteHUD), keyEquivalent: "")
     private let saveLocationMenu = NSMenu()
+    private let clipboardHistory: ClipboardHistory
+    private let clipboardItem = NSMenuItem(title: "Clipboard History", action: #selector(toggleClipboardHistory),
+                                           keyEquivalent: "")
+    private let showClipboardItem = NSMenuItem(title: "Show Clipboard History", action: #selector(showClipboardHistory),
+                                               keyEquivalent: "v")
+    private let pasteQueueItem = NSMenuItem(title: "Paste Queue", action: #selector(togglePasteQueueSetting),
+                                            keyEquivalent: "")
+    private let queueControlItem = NSMenuItem(title: "Start Paste Queue", action: #selector(toggleQueueRun),
+                                              keyEquivalent: "c")
+    private let clearClipboardItem = NSMenuItem(title: "Clear History", action: #selector(clearClipboardHistory),
+                                                keyEquivalent: "")
     private let updater = Updater()
     private let updateItem = NSMenuItem(title: "Update", action: #selector(installUpdate), keyEquivalent: "")
     private let onReloadDevices: () -> Void
@@ -27,8 +38,10 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
     /// window keeps the last scan and snapshot around for next time.
     private var dashboard: DashboardWindowController?
 
-    init(menuBarStats: MenuBarStatsController, onReloadDevices: @escaping () -> Void) {
+    init(menuBarStats: MenuBarStatsController, clipboardHistory: ClipboardHistory,
+         onReloadDevices: @escaping () -> Void) {
         self.onReloadDevices = onReloadDevices
+        self.clipboardHistory = clipboardHistory
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         launchAtLoginItem = NSMenuItem(
             title: "Launch at Login",
@@ -108,6 +121,29 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
         copyPasteHUDItem.image = Self.symbol("text.bubble")
         copyPasteHUDItem.toolTip = "A small badge by the pointer confirms each copy and paste."
         menu.addItem(copyPasteHUDItem)
+        clipboardItem.target = self
+        clipboardItem.image = Self.symbol("list.clipboard")
+        clipboardItem.toolTip = "Remember the last \(ClipboardHistory.maxEntries) copies (text, images, files) "
+            + "in memory only. Open them with ⌥⌘V or by holding 4 fingers on the Magic Mouse. "
+            + "Passwords from password managers are never kept."
+        menu.addItem(clipboardItem)
+        showClipboardItem.target = self
+        showClipboardItem.indentationLevel = 1
+        showClipboardItem.keyEquivalentModifierMask = [.command, .option]
+        showClipboardItem.toolTip = "Anywhere: ⌥⌘V. Magic Mouse: hold 4 fingers, move the mouse to choose, lift to paste."
+        menu.addItem(showClipboardItem)
+        clearClipboardItem.target = self
+        clearClipboardItem.indentationLevel = 1
+        menu.addItem(clearClipboardItem)
+        pasteQueueItem.target = self
+        pasteQueueItem.image = Self.symbol("list.number")
+        pasteQueueItem.toolTip = "Start a queue (⌃⌥⌘C), copy several things, then each paste gives the next one "
+            + "in the order copied. Ends when all are pasted, on ⌃⌥⌘C, or after 5 idle minutes."
+        menu.addItem(pasteQueueItem)
+        queueControlItem.target = self
+        queueControlItem.indentationLevel = 1
+        queueControlItem.keyEquivalentModifierMask = [.command, .option, .control]
+        menu.addItem(queueControlItem)
         tapToClickItem.target = self
         tapToClickItem.image = Self.symbol("hand.tap")
         tapToClickItem.toolTip = "Magic Mouse: tap with one finger to click — left half clicks, right half right-clicks, "
@@ -145,6 +181,7 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
 
         statusItem.menu = menu
 
+        clipboardHistory.onQueueChange = { [weak self] in self?.queueChanged() }
         updater.onChange = { [weak self] in self?.updateAvailabilityChanged() }
         updater.start()
     }
@@ -241,6 +278,18 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
         tapRightClickItem.isHidden = !Settings.mouseTapToClick
         smartZoomItem.isHidden = !(Settings.mouseTapToClick && Self.isSmartZoomOn)
         copyPasteHUDItem.state = Settings.showsCopyPasteHUD ? .on : .off
+        clipboardItem.state = Settings.clipboardHistory ? .on : .off
+        clipboardItem.title = Settings.clipboardHistory ? "Clipboard History" : "Clipboard History (⌥⌘V)"
+        showClipboardItem.isHidden = !Settings.clipboardHistory
+        clearClipboardItem.isHidden = !Settings.clipboardHistory
+        let count = clipboardHistory.entries.count
+        clearClipboardItem.title = count == 0 ? "Clear History" : "Clear History (\(count))"
+        clearClipboardItem.isEnabled = count > 0
+        pasteQueueItem.state = Settings.pasteQueue ? .on : .off
+        queueControlItem.isHidden = !Settings.pasteQueue
+        queueControlItem.title = clipboardHistory.queue == nil
+            ? "Start Paste Queue"
+            : "Stop Paste Queue (\(clipboardHistory.queueRemaining) left)"
     }
 
     /// Only silent captures can reach the clipboard — thumbnail mode never
@@ -249,6 +298,7 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item == copyToClipboardItem { return !Settings.showsScreenshotThumbnail }
         if item == copyPasteHUDItem { return Settings.mouseCopyPaste }
+        if item == clearClipboardItem { return !clipboardHistory.entries.isEmpty }
         return true
     }
 
@@ -448,6 +498,41 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
         Settings.mouseCopyPaste.toggle()
         os_log("Magic Mouse copy & paste %{public}@", log: log, type: .info,
                Settings.mouseCopyPaste ? "enabled" : "disabled")
+    }
+
+    @objc private func togglePasteQueueSetting() {
+        Settings.pasteQueue.toggle()
+        clipboardHistory.apply()
+    }
+
+    @objc private func toggleQueueRun() {
+        clipboardHistory.toggleQueue()
+    }
+
+    /// While a queue runs, the menu bar icon carries how many are left to paste.
+    private func queueChanged() {
+        guard let button = statusItem.button else { return }
+        if clipboardHistory.queue != nil {
+            button.title = " \(clipboardHistory.queueRemaining)"
+            button.imagePosition = .imageLeft
+        } else {
+            button.title = ""
+            button.imagePosition = .imageOnly
+        }
+    }
+
+    @objc private func toggleClipboardHistory() {
+        Settings.clipboardHistory.toggle()
+        clipboardHistory.apply()
+    }
+
+    @objc private func showClipboardHistory() {
+        // Wait for this menu to close first; one menu can't open inside another.
+        DispatchQueue.main.async { [clipboardHistory] in clipboardHistory.showPicker() }
+    }
+
+    @objc private func clearClipboardHistory() {
+        clipboardHistory.clear()
     }
 
     @objc private func toggleTapRightClick() {

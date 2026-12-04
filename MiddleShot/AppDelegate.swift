@@ -32,6 +32,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let actionHandler = ActionHandler()
         let detector = GestureDetector(actionHandler: actionHandler)
+        let clipboardHistory = ClipboardHistory(actionHandler: actionHandler)
+        // Async: the picker is a menu, and popping it up blocks until it
+        // closes — not something to do in the middle of handling a frame.
+        detector.onHoldBegan = { DispatchQueue.main.async { clipboardHistory.showPicker() } }
+        detector.onHoldEnded = { clipboardHistory.releasePicker() }
+        actionHandler.onPaste = { clipboardHistory.queuePasted() }
+        clipboardHistory.apply()
         let listener = MagicMouseListener()
         listener.onFrame = { frame in
             detector.ingest(frame: frame)
@@ -100,7 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.listener = listener
         self.mouseTap = mouseTap
         self.deviceWatcher = deviceWatcher
-        let statusBar = StatusBarController(menuBarStats: menuBarStats, onReloadDevices: reload)
+        let statusBar = StatusBarController(menuBarStats: menuBarStats, clipboardHistory: clipboardHistory,
+                                            onReloadDevices: reload)
         self.statusBar = statusBar
         // Created after MiddleShot's own item, so it sits to its left.
         menuBarStats.onOpenDashboard = { [weak statusBar] in statusBar?.showDashboard() }

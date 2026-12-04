@@ -128,9 +128,18 @@ final class ActionHandler {
         }
     }
 
+    /// Every ⌘V we post except the clipboard history's own — the paste queue
+    /// advances on it (keyboard ⌘Vs it sees for itself).
+    var onPaste: () -> Void = {}
+
+    func showHUD(_ text: String, symbol: String) {
+        hud.show(text, symbol: symbol)
+    }
+
     /// ⌘V as if typed (key code 9, the V key's position).
-    func paste() {
+    func paste(notify: Bool = true) {
         postCommandKey(9)
+        if notify { onPaste() }
         os_log("⌘V posted", log: log, type: .info)
         if Settings.showsCopyPasteHUD {
             hud.show("Pasted", symbol: "doc.on.clipboard")
@@ -147,6 +156,9 @@ final class ActionHandler {
                 return
             }
             event.flags = .maskCommand
+            // Marked, so the paste queue's keyboard watcher can tell our ⌘V
+            // (already reported through onPaste) from one that was typed.
+            event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticMarker)
             event.post(tap: .cghidEventTap)
         }
     }

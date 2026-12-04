@@ -12,6 +12,8 @@ enum Settings {
     private static let mouseCopyPasteKey = "mouseCopyPaste"
     private static let mouseTapToClickKey = "mouseTapToClick"
     private static let mouseTapRightClickKey = "mouseTapRightClick"
+    private static let clipboardHistoryKey = "clipboardHistory"
+    private static let pasteQueueKey = "pasteQueue"
     private static let showsCopyPasteHUDKey = "showsCopyPasteHUD"
     private static let dashboardTabKey = "dashboardTab"
     private static let diskScanScopeKey = "diskScanScope"
@@ -78,6 +80,21 @@ enum Settings {
     static var mouseTapRightClick: Bool {
         get { bool(mouseTapRightClickKey, default: true) }
         set { UserDefaults.standard.set(newValue, forKey: mouseTapRightClickKey) }
+    }
+
+    /// Remember recent copies (memory only) and paste one from ⌥⌘V or a
+    /// 4-finger hold. Off by default (user request 2026-12-05).
+    static var clipboardHistory: Bool {
+        get { UserDefaults.standard.bool(forKey: clipboardHistoryKey) }
+        set { UserDefaults.standard.set(newValue, forKey: clipboardHistoryKey) }
+    }
+
+    /// Whether ⌃⌥⌘C / the menu can start a paste queue (copy several, paste
+    /// them back in order). On by default (user request 2026-12-05); a queue
+    /// itself only runs once started.
+    static var pasteQueue: Bool {
+        get { bool(pasteQueueKey, default: true) }
+        set { UserDefaults.standard.set(newValue, forKey: pasteQueueKey) }
     }
 
     /// The "Copied" / "Pasted" badge by the pointer.
