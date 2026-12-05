@@ -4,9 +4,9 @@ import os.log
 
 private let log = OSLog(subsystem: "app.middleshot", category: "action")
 
-/// Remembers copied text and images (every type each item carried, so it
-/// pastes back exactly as copied; file copies from Finder are left out —
-/// user decision 2026-12-05) and pastes an older entry on request. Memory only: nothing is
+/// Remembers copied text, images and Finder files (every type each item
+/// carried, so it pastes back exactly as copied; a file copy keeps only the
+/// file's location, not its contents) and pastes an older entry on request. Memory only: nothing is
 /// written to disk, and switching the feature off forgets everything.
 ///
 /// Opened from ⌥⌘V anywhere, or by holding four fingers on the Magic Mouse:
@@ -24,6 +24,8 @@ final class ClipboardHistory: NSObject, NSMenuDelegate {
         let signature: Int
         let size: Int
         let copiedAt: Date
+        /// Set for a Finder copy: pasting needs these to still exist.
+        let files: [URL]
     }
 
     static let maxEntries = 20
@@ -132,7 +134,6 @@ final class ClipboardHistory: NSObject, NSMenuDelegate {
             os_log("Clipboard: skipped a concealed/transient copy", log: log, type: .info)
             return nil
         }
-        if pbItems.contains(where: { $0.types.contains(.fileURL) }) { return nil }
         var items: [[NSPasteboard.PasteboardType: Data]] = []
         var size = 0
         for pbItem in pbItems {
@@ -151,6 +152,8 @@ final class ClipboardHistory: NSObject, NSMenuDelegate {
         guard !items.isEmpty else { return nil }
 
         let first = pbItems[0]
+        let files = pbItems.compactMap { $0.string(forType: .fileURL).flatMap(URL.init(string:)) }
+            .filter(\.isFileURL)
         let imageData = [NSPasteboard.PasteboardType.png, .tiff, NSPasteboard.PasteboardType("public.jpeg"),
                          NSPasteboard.PasteboardType("public.heic")]
             .lazy.compactMap { first.data(forType: $0) }.first
@@ -159,7 +162,15 @@ final class ClipboardHistory: NSObject, NSMenuDelegate {
         let symbol: String
         var thumbnail: NSImage?
         let signature: Int
-        if let text = first.string(forType: .string),
+        if !files.isEmpty {
+            // Finder copies, and MiddleShot's own screenshots (image + file).
+            let names = files.map(\.lastPathComponent)
+            title = names.count == 1 ? names[0] : "\(names[0]) + \(names.count - 1) more"
+            symbol = "doc"
+            thumbnail = imageData.flatMap(NSImage.init(data:))
+                ?? NSWorkspace.shared.icon(forFile: files[0].path)
+            signature = files.map(\.path).joined(separator: "\n").hashValue
+        } else if let text = first.string(forType: .string),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             title = preview(of: text)
             symbol = "text.alignleft"
@@ -177,7 +188,7 @@ final class ClipboardHistory: NSObject, NSMenuDelegate {
             signature = items.description.hashValue
         }
         return Entry(items: items, title: title, symbol: symbol, thumbnail: thumbnail.map(fit),
-                     signature: signature, size: size, copiedAt: Date())
+                     signature: signature, size: size, copiedAt: Date(), files: files)
     }
 
     /// One line, whitespace collapsed, at most ~60 characters.
@@ -280,6 +291,12 @@ final class ClipboardHistory: NSObject, NSMenuDelegate {
     }
 
     private func paste(at index: Int) {
+        // Only the location was kept: a moved or deleted file can't be pasted.
+        if !entries[index].files.isEmpty,
+           !entries[index].files.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            actionHandler.showHUD("File no longer there", symbol: "doc.questionmark")
+            return
+        }
         let entry = entries.remove(at: index)
         entries.insert(entry, at: 0)
         let pasteboard = NSPasteboard.general
@@ -408,6 +425,7 @@ final class ClipboardHistory: NSObject, NSMenuDelegate {
 
     private static func label(_ entry: Entry) -> String {
         if entry.symbol == "photo" { return "🖼 \(entry.title)" }
+        if !entry.files.isEmpty { return "📄 \(entry.title)" }
         let short = entry.title.count > 30 ? String(entry.title.prefix(30)) + "…" : entry.title
         return "“\(short)”"
     }
